@@ -1,0 +1,4 @@
+local TeleportService = game:GetService("TeleportService")
+local player = game.Players.LocalPlayer
+local targetPlaceId = 101116417626116
+TeleportService:Teleport(targetPlaceId, player)
