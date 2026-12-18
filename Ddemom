@@ -1,0 +1,147 @@
+local Players = game:GetService("Players")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+
+-- 先停掉舊迴圈，避免重複執行疊加
+getgenv().AutoFarm = false
+task.wait(0.15)
+getgenv().AutoFarm = true
+
+-- ===== 可調整設定 =====
+local HEIGHT_OFFSET = 8       -- 怪物頭上高度（studs），依體型改 5 ~ 15
+local SCAN_INTERVAL = 0.08    -- 刷新偵測間隔（秒），卡頓可改 0.2
+local ATTACK_INTERVAL = 0.25  -- 普攻間隔（秒）
+local ENEMY_FOLDER = workspace:FindFirstChild("Enemies") or workspace
+
+-- 若想指定打某些怪，填入名稱例如 { "Goblin", "Boss" }；留空 {} 代表全部都打
+local TARGET_WHITELIST = {}
+
+-- 若有 NPC 或不想打的單位，填入名稱例如 { "ShopNPC", "Dummy" }
+local TARGET_BLACKLIST = {}
+-- =======================
+
+local latestSpawnedEnemy = nil
+local latestSpawnTime = 0
+
+local function getCharacterRoot()
+	local char = LocalPlayer.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function isPlayerCharacter(model)
+	return Players:GetPlayerFromCharacter(model) ~= nil
+end
+
+local function nameInList(name, list)
+	for _, v in ipairs(list) do
+		if name == v then
+			return true
+		end
+	end
+	return false
+end
+
+local function isValidEnemyModel(model)
+	if not model or not model.Parent then return false end
+	if model == LocalPlayer.Character or isPlayerCharacter(model) then return false end
+	if #TARGET_BLACKLIST > 0 and nameInList(model.Name, TARGET_BLACKLIST) then return false end
+	if #TARGET_WHITELIST > 0 and not nameInList(model.Name, TARGET_WHITELIST) then return false end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return false end
+
+	local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+	return root and root:IsA("BasePart") and root or nil
+end
+
+-- 監聽新生成的怪物（下一關剛刷怪時優先抓到）
+ENEMY_FOLDER.DescendantAdded:Connect(function(obj)
+	if not getgenv().AutoFarm then return end
+	local model = obj:IsA("Humanoid") and obj.Parent or (obj:IsA("Model") and obj or nil)
+	if model and isValidEnemyModel(model) then
+		latestSpawnedEnemy = model
+		latestSpawnTime = os.clock()
+	end
+end)
+
+local function findBestEnemy(myRoot)
+	-- 1. 1.5 秒內剛刷出的新怪優先切過去
+	if latestSpawnedEnemy and (os.clock() - latestSpawnTime) < 1.5 then
+		local root = isValidEnemyModel(latestSpawnedEnemy)
+		if root then
+			return root
+		end
+	end
+
+	-- 2. 每輪重新掃描，找最近且活著的怪
+	local bestRoot = nil
+	local shortestDist = math.huge
+
+	for _, obj in ipairs(ENEMY_FOLDER:GetDescendants()) do
+		if obj:IsA("Humanoid") and obj.Health > 0 then
+			local model = obj.Parent
+			local root = isValidEnemyModel(model)
+			if root then
+				local dist = (root.Position - myRoot.Position).Magnitude
+				if dist < shortestDist then
+					shortestDist = dist
+					bestRoot = root
+				end
+			end
+		end
+	end
+
+	return bestRoot
+end
+
+local function pressKey(key, hold)
+	VirtualInputManager:SendKeyEvent(true, key, false, game)
+	task.wait(hold or 0.1)
+	VirtualInputManager:SendKeyEvent(false, key, false, game)
+end
+
+local function normalAttack()
+	local cam = workspace.CurrentCamera or Camera
+	if not cam then return end
+	local x = cam.ViewportSize.X / 2
+	local y = cam.ViewportSize.Y / 2
+	VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+	task.wait(0.05)
+	VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+end
+
+-- 1. 持續刷新偵測並傳送到怪物頭上
+task.spawn(function()
+	while getgenv().AutoFarm do
+		local myRoot = getCharacterRoot()
+		if myRoot then
+			local targetRoot = findBestEnemy(myRoot)
+			if targetRoot then
+				local abovePos = targetRoot.Position + Vector3.new(0, HEIGHT_OFFSET, 0)
+				myRoot.CFrame = CFrame.lookAt(abovePos, targetRoot.Position)
+			end
+		end
+		task.wait(SCAN_INTERVAL)
+	end
+end)
+
+-- 2. 持續普攻
+task.spawn(function()
+	while getgenv().AutoFarm do
+		normalAttack()
+		task.wait(ATTACK_INTERVAL)
+	end
+end)
+
+-- 3. 輪流施放 Z、C、V
+task.spawn(function()
+	while getgenv().AutoFarm do
+		pressKey(Enum.KeyCode.Z, 0.1)
+		task.wait(0.5)
+		pressKey(Enum.KeyCode.C, 0.45)
+		task.wait(0.6)
+		pressKey(Enum.KeyCode.V, 0.1)
+		task.wait(0.5)
+	end
+end)
