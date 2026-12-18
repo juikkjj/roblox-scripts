@@ -1,0 +1,382 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local GuiService = game:GetService("GuiService")
+local TeleportService = game:GetService("TeleportService")
+local LocalPlayer = Players.LocalPlayer
+
+-- ===== 傳送設定 =====
+local DUNGEON_PLACE_ID = 101116417626116 -- 蛇地牢 PlaceId
+local AUTO_TELEPORT_IF_NOT_IN_DUNGEON = true
+local QUEUE_ON_TELEPORT_SCRIPT = nil -- 若走 GitHub 載入可填: 'loadstring(game:HttpGet("你的網址"))()'
+-- ===================
+
+local function queueNextRun()
+	if not QUEUE_ON_TELEPORT_SCRIPT then return end
+	local q = (syn and syn.queue_on_teleport)
+		or queue_on_teleport
+		or (fluxus and fluxus.queue_on_teleport)
+	if q then
+		pcall(function() q(QUEUE_ON_TELEPORT_SCRIPT) end)
+	end
+end
+
+if game.PlaceId ~= DUNGEON_PLACE_ID then
+	print("[AutoFarm] 目前不在蛇地牢 (PlaceId:", game.PlaceId, ")，準備傳送...")
+	if AUTO_TELEPORT_IF_NOT_IN_DUNGEON then
+		queueNextRun()
+		local ok, err = pcall(function()
+			TeleportService:Teleport(DUNGEON_PLACE_ID, LocalPlayer)
+		end)
+		if not ok then
+			warn("[AutoFarm] Teleport 失敗:", err)
+		end
+	end
+	return
+end
+
+-- 停掉舊迴圈
+getgenv().AutoFarm = false
+getgenv().AutoFarmRunId = (getgenv().AutoFarmRunId or 0) + 1
+local runId = getgenv().AutoFarmRunId
+task.wait(0.15)
+getgenv().AutoFarm = true
+
+-- ===== 可調整設定 =====
+local HEIGHT_OFFSET = 4.5
+local SCAN_INTERVAL = 0.15
+local ATTACK_INTERVAL = 0.25
+local SEARCH_ROOTS = { workspace }
+local PAUSE_SKILL_WHEN_NO_TARGET = false
+local USE_LINEAR_VELOCITY = true
+
+-- 啟動時自動切第 4 格 & 點右方 Focus V5
+local AUTO_EQUIP_SLOT = 4
+local AUTO_CLICK_FOCUS_V5 = true
+local FOCUS_V5_RETRY_INTERVAL = 2.0
+local FOCUS_V5_FALLBACK_POS = Vector2.new(0.91, 0.29)
+
+local TARGET_KEYWORDS = {
+	"boss_greedyheiress",
+	"greedyheiress",
+	"greedy",
+	"heiress",
+	"suffering",
+	"passersby",
+	"passer",
+	"stitched",
+	"warden",
+	"innocentgrudge",
+	"grudge",
+	"resentment",
+	"fangviper",
+	"viper",
+	"scaledwarden",
+	"serpentdemoness",
+	"serpent",
+}
+-- =======================
+
+print("[AutoFarm] 已在蛇地牢，完整版啟動！RunId:", runId)
+
+local hasActiveTarget = false
+local currentTargetRoot = nil
+local anchorAtt = nil
+local anchorLV = nil
+
+local function isActive()
+	return getgenv().AutoFarm == true and getgenv().AutoFarmRunId == runId
+end
+
+local function getCharacterRoot()
+	local char = LocalPlayer.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function cleanupHover()
+	if anchorLV then
+		pcall(function() anchorLV:Destroy() end)
+		anchorLV = nil
+	end
+	if anchorAtt then
+		pcall(function() anchorAtt:Destroy() end)
+		anchorAtt = nil
+	end
+end
+
+local function ensureHover(myRoot)
+	if not USE_LINEAR_VELOCITY then
+		cleanupHover()
+		return
+	end
+
+	if not anchorAtt or anchorAtt.Parent ~= myRoot then
+		cleanupHover()
+		anchorAtt = Instance.new("Attachment")
+		anchorAtt.Name = "AutoFarmHoverAtt"
+		anchorAtt.Parent = myRoot
+
+		anchorLV = Instance.new("LinearVelocity")
+		anchorLV.Name = "AutoFarmHoverLV"
+		anchorLV.Attachment0 = anchorAtt
+		anchorLV.MaxForce = math.huge
+		anchorLV.VectorVelocity = Vector3.zero
+		anchorLV.Parent = myRoot
+	end
+end
+
+local function isPlayerCharacter(model)
+	return Players:GetPlayerFromCharacter(model) ~= nil
+end
+
+local function matchesKeyword(name)
+	local lower = string.lower(name)
+	for _, kw in ipairs(TARGET_KEYWORDS) do
+		if string.find(lower, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function getValidEnemyRoot(model)
+	if not model or not model.Parent then return nil end
+	if model == LocalPlayer.Character or isPlayerCharacter(model) then return nil end
+
+	local hum = model:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return nil end
+
+	local matched = matchesKeyword(model.Name) or (hum.DisplayName ~= "" and matchesKeyword(hum.DisplayName))
+	if not matched then return nil end
+
+	local root = model:FindFirstChild("HumanoidRootPart")
+		or model:FindFirstChild("Torso")
+		or model:FindFirstChild("UpperTorso")
+		or model.PrimaryPart
+		or model:FindFirstChildWhichIsA("BasePart")
+	return root
+end
+
+local function findBestEnemy(myRoot)
+	local bestModel, bestRoot = nil, nil
+	local shortestDist = math.huge
+
+	for _, container in ipairs(SEARCH_ROOTS) do
+		if container then
+			for _, obj in ipairs(container:GetDescendants()) do
+				if obj:IsA("Humanoid") and obj.Health > 0 then
+					local model = obj.Parent
+					local root = getValidEnemyRoot(model)
+					if root then
+						local dist = (root.Position - myRoot.Position).Magnitude
+						if dist < shortestDist then
+							shortestDist = dist
+							bestModel = model
+							bestRoot = root
+						end
+					end
+				end
+			end
+		end
+	end
+
+	return bestModel, bestRoot
+end
+
+local function pressKey(key, hold)
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, key, false, game)
+		task.wait(hold or 0.1)
+		VirtualInputManager:SendKeyEvent(false, key, false, game)
+	end)
+end
+
+local function clickScreenPos(x, y)
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+		task.wait(0.05)
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+	end)
+end
+
+local function equipSlot(slotIndex)
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local backpack = LocalPlayer:FindFirstChildOfClass("Backpack")
+
+	if hum and backpack then
+		local tools = backpack:GetChildren()
+		table.sort(tools, function(a, b) return a.Name < b.Name end)
+		local targetTool = tools[slotIndex]
+		if targetTool and targetTool:IsA("Tool") then
+			pcall(function() hum:EquipTool(targetTool) end)
+			return true
+		end
+	end
+
+	local keyMap = {
+		[1] = Enum.KeyCode.One,
+		[2] = Enum.KeyCode.Two,
+		[3] = Enum.KeyCode.Three,
+		[4] = Enum.KeyCode.Four,
+		[5] = Enum.KeyCode.Five,
+	}
+	if keyMap[slotIndex] then
+		pressKey(keyMap[slotIndex], 0.08)
+		return true
+	end
+	return false
+end
+
+local function findFocusButtonCenter()
+	local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not playerGui then return nil, nil end
+
+	for _, obj in ipairs(playerGui:GetDescendants()) do
+		if obj:IsA("GuiButton") and obj.Visible then
+			local text = obj:IsA("TextButton") and (obj.Text or "") or ""
+			local label = obj:FindFirstChildWhichIsA("TextLabel", true)
+			if label then
+				text = text .. " " .. (label.Text or "")
+			end
+			local combined = string.lower(obj.Name .. " " .. text)
+			if string.find(combined, "focus", 1, true) then
+				local inset = GuiService:GetGuiInset()
+				local pos = obj.AbsolutePosition + inset
+				local size = obj.AbsoluteSize
+				if size.X > 0 and size.Y > 0 then
+					return pos.X + size.X * 0.5, pos.Y + size.Y * 0.5, obj
+				end
+			end
+		end
+	end
+	return nil, nil, nil
+end
+
+local function triggerFocusV5()
+	local x, y, btn = findFocusButtonCenter()
+	if x and y then
+		print("[AutoFarm] 點擊 Focus UI:", btn and btn.Name or "Found")
+		clickScreenPos(x, y)
+		return true
+	end
+
+	local cam = workspace.CurrentCamera
+	if cam then
+		local fx = cam.ViewportSize.X * FOCUS_V5_FALLBACK_POS.X
+		local fy = cam.ViewportSize.Y * FOCUS_V5_FALLBACK_POS.Y
+		print("[AutoFarm] 未抓到 Focus UI，使用備援座標點擊")
+		clickScreenPos(fx, fy)
+	end
+	return false
+end
+
+local function normalAttack()
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	clickScreenPos(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+end
+
+task.spawn(function()
+	task.wait(0.4)
+	if not isActive() then return end
+
+	if AUTO_EQUIP_SLOT then
+		equipSlot(AUTO_EQUIP_SLOT)
+		task.wait(0.35)
+	end
+
+	if AUTO_CLICK_FOCUS_V5 then
+		local found = triggerFocusV5()
+		if not found then
+			task.wait(FOCUS_V5_RETRY_INTERVAL)
+			if isActive() then
+				triggerFocusV5()
+			end
+		end
+	end
+end)
+
+task.spawn(function()
+	local lastPrinted = ""
+	while isActive() do
+		local myRoot = getCharacterRoot()
+		if myRoot then
+			local model, targetRoot = findBestEnemy(myRoot)
+			if model and targetRoot then
+				hasActiveTarget = true
+				currentTargetRoot = targetRoot
+				getgenv().AutoFarmTarget = model.Name
+				if lastPrinted ~= model.Name then
+					lastPrinted = model.Name
+					print("[AutoFarm] 鎖定目標:", model.Name)
+				end
+			else
+				hasActiveTarget = false
+				currentTargetRoot = nil
+				getgenv().AutoFarmTarget = "None"
+				if lastPrinted ~= "None" then
+					lastPrinted = "None"
+					print("[AutoFarm] 目前場上找不到符合關鍵字的活怪")
+				end
+			end
+		else
+			hasActiveTarget = false
+			currentTargetRoot = nil
+		end
+		task.wait(SCAN_INTERVAL)
+	end
+	cleanupHover()
+end)
+
+local hbConn
+hbConn = RunService.Heartbeat:Connect(function()
+	if not isActive() then
+		cleanupHover()
+		if hbConn then hbConn:Disconnect() end
+		return
+	end
+
+	local myRoot = getCharacterRoot()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	if myRoot and currentTargetRoot and currentTargetRoot.Parent then
+		pcall(function()
+			ensureHover(myRoot)
+			if hum then
+				hum:ChangeState(Enum.HumanoidStateType.Physics)
+			end
+			myRoot.AssemblyLinearVelocity = Vector3.zero
+			myRoot.AssemblyAngularVelocity = Vector3.zero
+			local abovePos = currentTargetRoot.Position + Vector3.new(0, HEIGHT_OFFSET, 0)
+			myRoot.CFrame = CFrame.lookAt(abovePos, currentTargetRoot.Position)
+		end)
+	else
+		cleanupHover()
+	end
+end)
+
+task.spawn(function()
+	while isActive() do
+		if (not PAUSE_SKILL_WHEN_NO_TARGET) or hasActiveTarget then
+			normalAttack()
+		end
+		task.wait(ATTACK_INTERVAL)
+	end
+end)
+
+task.spawn(function()
+	while isActive() do
+		if (not PAUSE_SKILL_WHEN_NO_TARGET) or hasActiveTarget then
+			pressKey(Enum.KeyCode.Z, 0.1)
+			task.wait(0.5)
+			if not isActive() then break end
+			pressKey(Enum.KeyCode.C, 0.45)
+			task.wait(0.6)
+			if not isActive() then break end
+			pressKey(Enum.KeyCode.V, 0.1)
+		end
+		task.wait(0.5)
+	end
+end)
