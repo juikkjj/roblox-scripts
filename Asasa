@@ -1,0 +1,188 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local GuiService = game:GetService("GuiService")
+local TeleportService = game:GetService("TeleportService")
+local CoreGui = game:GetService("CoreGui")
+local LocalPlayer = Players.LocalPlayer
+
+-- ===== 傳送設定 =====
+local DUNGEON_PLACE_ID = 101116417626116 -- 蛇地牢 PlaceId
+local AUTO_TELEPORT_IF_NOT_IN_DUNGEON = true
+local QUEUE_ON_TELEPORT_SCRIPT = nil -- 若走 GitHub 載入可填: 'loadstring(game:HttpGet("你的網址"))()'
+-- ===================
+
+local function queueNextRun()
+	if not QUEUE_ON_TELEPORT_SCRIPT then return end
+	local q = (syn and syn.queue_on_teleport)
+		or queue_on_teleport
+		or (fluxus and fluxus.queue_on_teleport)
+	if q then
+		pcall(function() q(QUEUE_ON_TELEPORT_SCRIPT) end)
+	end
+end
+
+if game.PlaceId ~= DUNGEON_PLACE_ID then
+	print("[AutoFarm] 目前不在蛇地牢 (PlaceId:", game.PlaceId, ")，準備傳送...")
+	if AUTO_TELEPORT_IF_NOT_IN_DUNGEON then
+		queueNextRun()
+		local ok, err = pcall(function()
+			TeleportService:Teleport(DUNGEON_PLACE_ID, LocalPlayer)
+		end)
+		if not ok then
+			warn("[AutoFarm] Teleport 失敗:", err)
+		end
+	end
+	return
+end
+
+-- 停掉舊迴圈
+getgenv().AutoFarm = false
+getgenv().AutoFarmRunId = (getgenv().AutoFarmRunId or 0) + 1
+local runId = getgenv().AutoFarmRunId
+task.wait(0.15)
+getgenv().AutoFarm = true
+getgenv().AutoFarmPaused = false -- 預設一執行就直接自動打
+
+-- ===== 可調整設定 =====
+local HEIGHT_OFFSET = 4.5
+local SCAN_INTERVAL = 0.15
+local ATTACK_INTERVAL = 0.25
+local SEARCH_ROOTS = { workspace }
+local PAUSE_SKILL_WHEN_NO_TARGET = false
+local USE_LINEAR_VELOCITY = true
+
+-- 啟動時自動切第 4 格 & 點右方 Focus V5
+local AUTO_EQUIP_SLOT = 4
+local AUTO_CLICK_FOCUS_V5 = true
+local FOCUS_V5_RETRY_INTERVAL = 2.0
+local FOCUS_V5_FALLBACK_POS = Vector2.new(0.91, 0.29)
+
+-- 懸浮按鈕預設位置（螢幕左上方，可自由拖曳）
+local TOGGLE_BTN_POS = UDim2.new(0, 16, 0, 140)
+
+local TARGET_KEYWORDS = {
+	"boss_greedyheiress",
+	"greedyheiress",
+	"greedy",
+	"heiress",
+	"suffering",
+	"passersby",
+	"passer",
+	"stitched",
+	"warden",
+	"innocentgrudge",
+	"grudge",
+	"resentment",
+	"fangviper",
+	"viper",
+	"scaledwarden",
+	"serpentdemoness",
+	"serpent",
+}
+-- =======================
+
+print("[AutoFarm] 已在蛇地牢，完整版啟動！RunId:", runId)
+
+local hasActiveTarget = false
+local currentTargetRoot = nil
+local anchorAtt = nil
+local anchorLV = nil
+
+local function isActive()
+	return getgenv().AutoFarm == true and getgenv().AutoFarmRunId == runId
+end
+
+local function isRunning()
+	return isActive() and (not getgenv().AutoFarmPaused)
+end
+
+local function getCharacterRoot()
+	local char = LocalPlayer.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function cleanupHover()
+	if anchorLV then
+		pcall(function() anchorLV:Destroy() end)
+		anchorLV = nil
+	end
+	if anchorAtt then
+		pcall(function() anchorAtt:Destroy() end)
+		anchorAtt = nil
+	end
+end
+
+local function ensureHover(myRoot)
+	if not USE_LINEAR_VELOCITY then
+		cleanupHover()
+		return
+	end
+
+	if not anchorAtt or anchorAtt.Parent ~= myRoot then
+		cleanupHover()
+		anchorAtt = Instance.new("Attachment")
+		anchorAtt.Name = "AutoFarmHoverAtt"
+		anchorAtt.Parent = myRoot
+
+		anchorLV = Instance.new("LinearVelocity")
+		anchorLV.Name = "AutoFarmHoverLV"
+		anchorLV.Attachment0 = anchorAtt
+		anchorLV.MaxForce = math.huge
+		anchorLV.VectorVelocity = Vector3.zero
+		anchorLV.Parent = myRoot
+	end
+end
+
+-- ===== 暫停 / 繼續 小按鈕 UI =====
+local function getGuiParent()
+	local ok, hui = pcall(function()
+		return gethui and gethui() or CoreGui
+	end)
+	if ok and hui then return hui end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function createToggleUI()
+	local parent = getGuiParent()
+	local old = parent:FindFirstChild("AutoFarmToggleGui")
+	if old then
+		pcall(function() old:Destroy() end)
+	end
+
+	local screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "AutoFarmToggleGui"
+	screenGui.ResetOnSpawn = false
+	screenGui.DisplayOrder = 999
+	screenGui.Parent = parent
+
+	local btn = Instance.new("TextButton")
+	btn.Name = "ToggleButton"
+	btn.Size = UDim2.new(0, 108, 0, 36)
+	btn.Position = TOGGLE_BTN_POS
+	btn.BackgroundColor3 = Color3.fromRGB(38, 166, 91) -- 綠色 = 運行中
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 14
+	btn.Text = "⏸ 暫停打怪"
+	btn.AutoButtonColor = true
+	btn.Active = true
+	btn.Draggable = true -- 支援直接按住拖曳移動位置
+	btn.Parent = screenGui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 8)
+	corner.Parent = btn
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.Thickness = 1.5
+	stroke.Transparency = 0.5
+	stroke.Parent = btn
+
+	local function refreshUI()
+		if getgenv().AutoFarmPaused then
+			btn.BackgroundColor3 = Color3.fromRGB(214, 69, 65) -- 紅色 = 已暫停
+			btn.Text = "▶ 繼續打怪"
+		else
+			btn.BackgroundColor3 =
