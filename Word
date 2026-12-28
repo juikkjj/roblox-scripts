@@ -1,0 +1,284 @@
+-- ==========================================
+-- 全新獨立腳本：10 點位循環刷怪（含 4 隻 Crystal Chlid 詳細座標）
+-- Delta Android
+-- ==========================================
+
+local Players = game:GetService("Players")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local player = Players.LocalPlayer
+
+-- 停掉舊的獨立刷怪迴圈
+getgenv().NewRouteFarm_Active = false
+getgenv().NewRouteFarm_Paused = false
+getgenv().NewRouteFarm_RunId = (getgenv().NewRouteFarm_RunId or 0) + 1
+local runId = getgenv().NewRouteFarm_RunId
+task.wait(0.1)
+getgenv().NewRouteFarm_Active = true
+
+local function isActive()
+	return getgenv().NewRouteFarm_Active == true and getgenv().NewRouteFarm_RunId == runId
+end
+
+local function isPaused()
+	return getgenv().NewRouteFarm_Paused == true
+end
+
+local function waitIfPaused()
+	while isActive() and isPaused() do
+		task.wait(0.2)
+	end
+end
+
+-- 浮窗：暫停 / 繼續（可拖曳）
+pcall(function()
+	local guiParent = player:FindFirstChildOfClass("PlayerGui") or game:GetService("CoreGui")
+	local old = guiParent:FindFirstChild("NewRouteFarm_Gui")
+	if old then old:Destroy() end
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "NewRouteFarm_Gui"
+	gui.ResetOnSpawn = false
+	gui.Parent = guiParent
+
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(0, 116, 0, 40)
+	btn.Position = UDim2.new(0.04, 0, 0.25, 0)
+	btn.BackgroundColor3 = Color3.fromRGB(46, 170, 90)
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Text = "⏸ 暫停"
+	btn.TextSize = 15
+	btn.Font = Enum.Font.GothamBold
+	btn.Active = true
+	btn.Draggable = true
+	btn.Parent = gui
+
+	btn.MouseButton1Click:Connect(function()
+		getgenv().NewRouteFarm_Paused = not getgenv().NewRouteFarm_Paused
+		if getgenv().NewRouteFarm_Paused then
+			btn.Text = "▶ 繼續"
+			btn.BackgroundColor3 = Color3.fromRGB(210, 65, 65)
+		else
+			btn.Text = "⏸ 暫停"
+			btn.BackgroundColor3 = Color3.fromRGB(46, 170, 90)
+		end
+	end)
+end)
+
+-- 安全建立 CFrame（支援完整 12 數值，不足則退回位置座標）
+local function buildCFrame(t)
+	if #t >= 12 then
+		local ok, cf = pcall(function()
+			return CFrame.new(
+				t[1], t[2], t[3],
+				t[4], t[5], t[6],
+				t[7], t[8], t[9],
+				t[10], t[11], t[12]
+			)
+		end)
+		if ok and cf then return cf end
+	end
+	return CFrame.new(t[1], t[2], t[3])
+end
+
+-- 刷怪順序清單（4 隻 Crystal Chlid 已拆開成 4 個獨立點位）
+local ROUTE = {
+	{
+		name = "Deserter",
+		cframe = buildCFrame({ 4735.35986, 3388.42773, -2410.3457, -0.849599183, 4.98590715e-08, -0.527428865, -0.000506080745, 0.999999523 })
+	},
+	{
+		name = "Musician",
+		cframe = buildCFrame({ -2943.01465, 2361.47632, -1944.43176, -0.240782455, -4.05865119e-09, 0.970579088, 0.000957929704, 0.999999523 })
+	},
+	{
+		name = "Crystal Chlid #1",
+		aliases = { "Crystal Chlid", "Crystal Child" },
+		cframe = buildCFrame({ 375.753418, 2241.09741, -4872.06348, 0.998021603, 0.000118232856, 0.0628721789, -6.4456879e-05, 0.999999642 })
+	},
+	{
+		name = "Crystal Chlid #2",
+		aliases = { "Crystal Chlid", "Crystal Child" },
+		cframe = buildCFrame({ 461.906799, 2241.46436, -4897.66699, 0.996536732, 3.9523652e-06, 0.0831539929, 7.85525408e-05, 0.999999523 })
+	},
+	{
+		name = "Crystal Chlid #3",
+		aliases = { "Crystal Chlid", "Crystal Child" },
+		cframe = buildCFrame({ 470.884369, 2242.01587, -5067.02441, 0.997713625, 2.15119988e-09, 0.0675833896, 6.92535468e-05, 0.999999464, -0.0010224015 })
+	},
+	{
+		name = "Crystal Chlid #4",
+		aliases = { "Crystal Chlid", "Crystal Child" },
+		cframe = buildCFrame({ 291.028198, 2241.41553, -5112.92822, -0.0559694879, -1.82928173e-09, 0.998432457, 0.00100020226, 0.999999523 })
+	},
+	{
+		name = "Ice God",
+		cframe = buildCFrame({ -118.567268, 2253.69434, -5191.38086, 1, -7.17766056e-07, -2.09373869e-08, 7.17744797e-07, 0.999999523, -0.000998014351 })
+	},
+	{
+		name = "Snake Demon",
+		cframe = buildCFrame({ -3577.8667, 2190.69824, -7951.68701, 0.872780919, -0.0842007399, -0.480794907, -0.0584589727, 0.959887683, -0.274223208, 0.484598875 })
+	},
+	{
+		name = "Shadow of Moon",
+		cframe = buildCFrame({ 4683.12744, 2602.8623, -6891.47266, 0.914495885, -4.50191306e-09, -0.404595226, -0.0003991212, 0.999999523 })
+	},
+	{
+		name = "Bloodmoon Samurai",
+		cframe = buildCFrame({ 5004.31396, 2190.91919, -5921.95801, -0.716225326, 7.80217579e-09, -0.697869122, -0.000674106006, 0.999999523 })
+	}
+}
+
+local EMPTY_STEP_WAIT = 0.5
+local FIGHT_DISTANCE = 7
+
+local function getCharacterParts()
+	local char = player.Character or player.CharacterAdded:Wait()
+	local root = char:WaitForChild("HumanoidRootPart")
+	local hum = char:WaitForChild("Humanoid")
+	return char, root, hum
+end
+
+local function clickCenter()
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	local x = cam.ViewportSize.X * 0.5
+	local y = cam.ViewportSize.Y * 0.5
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+		task.wait(0.02)
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+	end)
+end
+
+local function equipSun()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local backpack = player:FindFirstChildOfClass("Backpack")
+
+	if backpack and hum then
+		for _, tool in ipairs(backpack:GetChildren()) do
+			if tool:IsA("Tool") and string.find(string.lower(tool.Name), "sun", 1, true) then
+				pcall(function() hum:EquipTool(tool) end)
+				return tool
+			end
+		end
+	end
+
+	pcall(function()
+		VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Four, false, game)
+		task.wait(0.03)
+		VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Four, false, game)
+	end)
+
+	return char and char:FindFirstChildOfClass("Tool") or nil
+end
+
+local function textMatches(text, names)
+	if not text or text == "" then return false end
+	local lower = string.lower(text)
+	for _, n in ipairs(names) do
+		if string.find(lower, string.lower(n), 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+-- 改成回傳離目前座標「最近」的活怪，避免同時有 4 隻同名怪時抓到別隻
+local function findTarget(entry, myPos)
+	local myChar = player.Character
+	local names = entry.aliases or { entry.name }
+	local bestModel, bestHum, bestRoot = nil, nil, nil
+	local shortestDist = math.huge
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("Model") and obj ~= myChar and Players:GetPlayerFromCharacter(obj) == nil then
+			local hum = obj:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 then
+				local targetRoot = obj:FindFirstChild("HumanoidRootPart")
+					or obj.PrimaryPart
+					or obj:FindFirstChildWhichIsA("BasePart", true)
+				if targetRoot then
+					local ok = textMatches(obj.Name, names) or textMatches(hum.DisplayName, names)
+					if not ok then
+						for _, d in ipairs(obj:GetDescendants()) do
+							if d:IsA("TextLabel") and textMatches(d.Text, names) then
+								ok = true
+								break
+							end
+						end
+					end
+					if ok then
+						local dist = (targetRoot.Position - myPos).Magnitude
+						if dist < shortestDist then
+							shortestDist = dist
+							bestModel = obj
+							bestHum = hum
+							bestRoot = targetRoot
+						end
+					end
+				end
+			end
+		end
+	end
+	return bestModel, bestHum, bestRoot
+end
+
+task.spawn(function()
+	local idx = 1
+
+	while isActive() do
+		waitIfPaused()
+
+		local entry = ROUTE[idx]
+		local _, root = getCharacterParts()
+
+		root.CFrame = entry.cframe
+		equipSun()
+		task.wait(0.25)
+
+		local model, hum, targetRoot = findTarget(entry, root.Position)
+		if not model then
+			print("[NewRouteFarm] 沒偵測到 " .. entry.name .. "，0.5 秒後換下一個座標")
+			idx = (idx % #ROUTE) + 1
+			task.wait(EMPTY_STEP_WAIT)
+		else
+			print("[NewRouteFarm] 鎖定 " .. entry.name .. "，使用第 4 格普攻")
+			local lastEquip = os.clock()
+
+			while isActive() do
+				waitIfPaused()
+
+				if not model or not model.Parent or not hum or hum.Health <= 0 then
+					print("[NewRouteFarm] " .. entry.name .. " 已擊殺，換下一個座標")
+					break
+				end
+
+				targetRoot = model:FindFirstChild("HumanoidRootPart")
+					or model.PrimaryPart
+					or model:FindFirstChildWhichIsA("BasePart", true)
+				if not targetRoot then break end
+
+				local _, myRoot = getCharacterParts()
+				local tool = player.Character and player.Character:FindFirstChildOfClass("Tool")
+				if os.clock() - lastEquip > 1.2 or not tool then
+					tool = equipSun()
+					lastEquip = os.clock()
+				end
+
+				local pos = targetRoot.Position - (targetRoot.CFrame.LookVector * FIGHT_DISTANCE)
+				myRoot.CFrame = CFrame.lookAt(pos + Vector3.new(0, 2, 0), targetRoot.Position)
+
+				if tool and tool.Activate then
+					pcall(function() tool:Activate() end)
+				end
+				clickCenter()
+
+				task.wait(0.05)
+			end
+
+			idx = (idx % #ROUTE) + 1
+		end
+	end
+end)
