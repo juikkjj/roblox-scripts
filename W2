@@ -1,0 +1,127 @@
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+
+local TELEPORTS = {
+	{ name = "1-1", pos = Vector3.new(1477.04529, 2186.19922, 255.614746) },
+	{ name = "1-2", pos = Vector3.new(1386.60522, 2442.23218, 1419.50061) },
+	{ name = "2",   pos = Vector3.new(-652.017578, 2158.0332, 3360.41357) },
+	{ name = "3",   pos = Vector3.new(4364.57715, 2231.90405, -2511.48096) },
+	{ name = "4-1", pos = Vector3.new(-2444.61572, 2178.23853, -1944.52002) },
+	{ name = "4-2", pos = Vector3.new(-3179.64087, 1227.76782, -5357.45361) },
+	{ name = "5",   pos = Vector3.new(40.5433655, 2210.96094, -4451.27881) },
+	{ name = "6",   pos = Vector3.new(3978.10059, 2348.71484, -6578.81055) },
+	{ name = "7",   pos = Vector3.new(-3969.16064, 2310.57764, -7471.11914) },
+}
+
+local function teleportTo(pos)
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root then
+		warn("找不到 HumanoidRootPart")
+		return
+	end
+
+	local targetCF = CFrame.new(pos + Vector3.new(0, 4, 0))
+	if character.PrimaryPart then
+		character:PivotTo(targetCF)
+	else
+		root.CFrame = targetCF
+	end
+end
+
+local oldGui = CoreGui:FindFirstChild("TeleportFloatGui")
+if oldGui then
+	oldGui:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "TeleportFloatGui"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local parentOk = pcall(function()
+	screenGui.Parent = CoreGui
+end)
+if not parentOk then
+	screenGui.Parent = player:WaitForChild("PlayerGui")
+end
+
+-- 左側浮窗開關
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Name = "ToggleButton"
+toggleBtn.Size = UDim2.new(0, 96, 0, 38)
+toggleBtn.Position = UDim2.new(0, 12, 0.5, -19)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(30, 34, 42)
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 14
+toggleBtn.Text = "傳送 ▸"
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Parent = screenGui
+
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 8)
+
+-- 傳送選單（預設收起）
+local panel = Instance.new("Frame")
+panel.Name = "TeleportPanel"
+panel.Size = UDim2.new(0, 170, 0, 340)
+panel.Position = UDim2.new(0, 116, 0.5, -170)
+panel.BackgroundColor3 = Color3.fromRGB(22, 25, 31)
+panel.BorderSizePixel = 0
+panel.Visible = false
+panel.Parent = screenGui
+
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 32)
+title.Position = UDim2.new(0, 8, 0, 6)
+title.BackgroundTransparency = 1
+title.Text = "傳送點選擇"
+title.TextColor3 = Color3.fromRGB(220, 228, 240)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = panel
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, -12, 1, -46)
+scroll.Position = UDim2.new(0, 6, 0, 40)
+scroll.BackgroundTransparency = 1
+scroll.ScrollBarThickness = 4
+scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+scroll.Parent = panel
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 6)
+layout.Parent = scroll
+
+local function setMenuOpen(open)
+	panel.Visible = open
+	toggleBtn.Text = open and "收起 ◂" or "傳送 ▸"
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+	setMenuOpen(not panel.Visible)
+end)
+
+for _, entry in ipairs(TELEPORTS) do
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -6, 0, 34)
+	btn.BackgroundColor3 = Color3.fromRGB(42, 48, 60)
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 13
+	btn.Text = "傳送：" .. entry.name
+	btn.BorderSizePixel = 0
+	btn.Parent = scroll
+
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+	btn.MouseButton1Click:Connect(function()
+		teleportTo(entry.pos)
+	end)
+end
