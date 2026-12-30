@@ -1,0 +1,121 @@
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+
+local player = Players.LocalPlayer
+
+local TELEPORTS = {
+	{ name = "1",  pos = Vector3.new(-164.572021, 18.509306, -292.36792) },
+	{ name = "2",  pos = Vector3.new(897.028076, 45.9547844, -2749.96631) },
+	{ name = "3",  pos = Vector3.new(-3055.36938, 46.6609001, -1912.90344) },
+	{ name = "4",  pos = Vector3.new(-2769.2373, 107.758644, 112.388611) },
+	{ name = "5",  pos = Vector3.new(2801.07935, 61.8620758, -204.76944) },
+	{ name = "6",  pos = Vector3.new(-3480.49292, 73.4921875, -6133.84033) },
+	{ name = "7",  pos = Vector3.new(3459.42603, 262.514954, -6087.26123) },
+	{ name = "8",  pos = Vector3.new(847.716309, 9.76163197, 3917.34814) },
+	{ name = "9",  pos = Vector3.new(4308.23389, 89.3684311, -3452.63525) },
+	{ name = "10", pos = Vector3.new(-7550.67334, 166.288757, -5853.87158) },
+	{ name = "11", pos = Vector3.new(3292.59033, 177.173386, 2504.5791) },
+	{ name = "12", pos = Vector3.new(-6604.8252, 74.1180191, -2547.02759) },
+	{ name = "13", pos = Vector3.new(-3001.24487, 52.2353096, -8536.26855) },
+	{ name = "14", pos = Vector3.new(-5598.98486, 88.69384, 379.514435) },
+}
+
+local function teleportTo(pos)
+	local character = player.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root then
+		warn("找不到 HumanoidRootPart")
+		return
+	end
+
+	local targetCF = CFrame.new(pos + Vector3.new(0, 4, 0))
+	if character.PrimaryPart then
+		character:PivotTo(targetCF)
+	else
+		root.CFrame = targetCF
+	end
+end
+
+local oldGui = CoreGui:FindFirstChild("TeleportGridGui")
+if oldGui then
+	oldGui:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "TeleportGridGui"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+local parentOk = pcall(function()
+	screenGui.Parent = CoreGui
+end)
+if not parentOk then
+	screenGui.Parent = player:WaitForChild("PlayerGui")
+end
+
+-- 左側浮動開關
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Name = "ToggleButton"
+toggleBtn.Size = UDim2.new(0, 92, 0, 38)
+toggleBtn.Position = UDim2.new(0, 12, 0.5, -19)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(30, 34, 42)
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 14
+toggleBtn.Text = "傳送 ▸"
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Parent = screenGui
+
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 8)
+
+-- 橫向多列網格面板（7 欄 x 2 列，14 點一次看完不用捲）
+local panel = Instance.new("Frame")
+panel.Name = "TeleportPanel"
+panel.Size = UDim2.new(0, 434, 0, 106)
+panel.Position = UDim2.new(0, 112, 0.5, -53)
+panel.BackgroundColor3 = Color3.fromRGB(22, 25, 31)
+panel.BorderSizePixel = 0
+panel.Visible = false
+panel.Parent = screenGui
+
+Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 10)
+
+local gridHolder = Instance.new("Frame")
+gridHolder.Size = UDim2.new(1, -16, 1, -16)
+gridHolder.Position = UDim2.new(0, 8, 0, 8)
+gridHolder.BackgroundTransparency = 1
+gridHolder.Parent = panel
+
+local grid = Instance.new("UIGridLayout")
+grid.CellSize = UDim2.new(0, 54, 0, 40)
+grid.CellPadding = UDim2.new(0, 6, 0, 6)
+grid.FillDirection = Enum.FillDirection.Horizontal
+grid.SortOrder = Enum.SortOrder.LayoutOrder
+grid.Parent = gridHolder
+
+local function setMenuOpen(open)
+	panel.Visible = open
+	toggleBtn.Text = open and "收起 ◂" or "傳送 ▸"
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+	setMenuOpen(not panel.Visible)
+end)
+
+for i, entry in ipairs(TELEPORTS) do
+	local btn = Instance.new("TextButton")
+	btn.LayoutOrder = i
+	btn.BackgroundColor3 = Color3.fromRGB(42, 48, 60)
+	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 14
+	btn.Text = entry.name
+	btn.BorderSizePixel = 0
+	btn.Parent = gridHolder
+
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+	btn.MouseButton1Click:Connect(function()
+		teleportTo(entry.pos)
+	end)
+end
