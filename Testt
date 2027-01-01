@@ -1,0 +1,720 @@
+-- ==========================================
+-- KA 自動流程設定（含暫停/繼續浮窗 + 絕對 425 秒強制離開 + 自動 Skip + 螢幕中央高速普攻 + Giant Baby 正前方 5 號狼 + 防穿脫裝備檢查 + 進圖按 J + 雷霆/冰/月亮三王池退場秒切）
+-- Delta Android
+-- ==========================================
+
+local TeleportService = game:GetService("TeleportService")
+local Players = game:GetService("Players")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local player = Players.LocalPlayer
+local targetPlaceId = 124580522323509
+local EXIT_PLACE_ID = 98470671607734
+local AUTO_EXIT_SECONDS = 425 -- 425 秒強制離開
+local STALE_DEAD_SECONDS = 1.2 -- 扣過血後連續停滯幾秒視為退場
+local EXIT_PULL_DISTANCE = 20 -- 單次異常位移閾值
+local FAST_SKIP_MAX_SECONDS = 8 -- 三王池單隻最長停留秒數（5秒打完 + 3秒退場容錯）
+
+-- 【核心修改】只要執行腳本就立刻啟動全域強制倒數（不受 PlaceId、暫停、重跑影響）
+local function forceTeleportExit()
+    pcall(function()
+        TeleportService:Teleport(EXIT_PLACE_ID, player)
+    end)
+    pcall(function()
+        if TeleportService.TeleportAsync then
+            TeleportService:TeleportAsync(EXIT_PLACE_ID, { player })
+        end
+    end)
+end
+
+if not getgenv().KA_ForceExitStarted then
+    getgenv().KA_ForceExitStarted = true
+    local deadline = os.clock() + AUTO_EXIT_SECONDS
+    getgenv().KA_ForceExitDeadline = deadline
+
+    task.spawn(function()
+        while true do
+            local remain = deadline - os.clock()
+            if remain <= 0 then
+                print("[KA][強制] 已達 " .. AUTO_EXIT_SECONDS .. " 秒上限，強制傳送離開至:", EXIT_PLACE_ID)
+                while true do
+                    forceTeleportExit()
+                    task.wait(2.5)
+                end
+            end
+            task.wait(math.min(1, remain))
+        end
+    end)
+end
+
+if game.PlaceId ~= targetPlaceId then
+    TeleportService:Teleport(targetPlaceId, player)
+    return
+end
+
+-- 停掉舊迴圈，避免重複執行導致多個戰鬥/Skip 迴圈同時跑（但不會影響上方強制倒數）
+getgenv().KA_Running = false
+getgenv().KA_Paused = false
+getgenv().KA_RunId = (getgenv().KA_RunId or 0) + 1
+local runId = getgenv().KA_RunId
+task.wait(0.15)
+getgenv().KA_Running = true
+
+local deadModels = setmetatable({}, { __mode = "k" })
+
+local function isActive()
+    return getgenv().KA_Running == true and getgenv().KA_RunId == runId
+end
+
+local function isPaused()
+    return getgenv().KA_Paused == true
+end
+
+-- 等待函數：暫停時會停住，重新執行舊腳本時會結束
+local function waitWhilePaused()
+    while isActive() and isPaused() do
+        task.wait(0.2)
+    end
+end
+
+-- 送出鍵盤 J（進無慘地圖後啟動）
+local function pressJ()
+    pcall(function()
+        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.J, false, game)
+        task.wait(0.08)
+        VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.J, false, game)
+    end)
+    print("[KA] 已送出鍵盤 J")
+end
+
+-- ===== 可拖曳的 暫停／繼續 浮窗（顯示剩餘強制倒數） =====
+pcall(function()
+    local parentGui = player:FindFirstChildOfClass("PlayerGui")
+    if not parentGui then
+        parentGui = game:GetService("CoreGui")
+    end
+    local oldGui = parentGui:FindFirstChild("KA_PauseBtnGui")
+    if oldGui then oldGui:Destroy() end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "KA_PauseBtnGui"
+    gui.ResetOnSpawn = false
+    gui.Parent = parentGui
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 156, 0, 40)
+    btn.Position = UDim2.new(0.04, 0, 0.25, 0)
+    btn.BackgroundColor3 = Color3.fromRGB(46, 170, 90)
+    btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    btn.Text = "⏸ 暫停"
+    btn.TextSize = 14
+    btn.Font = Enum.Font.GothamBold
+    btn.Active = true
+    btn.Draggable = true
+    btn.Parent = gui
+
+    local function refreshBtnText()
+        local left = math.max(0, math.ceil((getgenv().KA_ForceExitDeadline or os.clock()) - os.clock()))
+        if getgenv().KA_Paused then
+            btn.Text = string.format("▶ 繼續 (%ds)", left)
+            btn.BackgroundColor3 = Color3.fromRGB(210, 65, 65)
+        else
+            btn.Text = string.format("⏸ 暫停 (%ds)", left)
+            btn.BackgroundColor3 = Color3.fromRGB(46, 170, 90)
+        end
+    end
+
+    btn.MouseButton1Click:Connect(function()
+        getgenv().KA_Paused = not getgenv().KA_Paused
+        refreshBtnText()
+        print(getgenv().KA_Paused and "[KA] 已暫停（強制倒數仍繼續）" or "[KA] 繼續執行")
+    end)
+
+    task.spawn(function()
+        while gui.Parent do
+            refreshBtnText()
+            task.wait(0.5)
+        end
+    end)
+end)
+
+-- 四個陷阱座標
+local TRAP_POSITIONS = {
+    Vector3.new(686.02002, 2166.01196, -4552.00635),
+    Vector3.new(689.84021, 2166.01196, -3969.69995),
+    Vector3.new(108.564758, 2166.01196, -3968.22095),
+    Vector3.new(110.673447, 2166.01196, -4548.69385)
+}
+
+-- 前置 Boss 群組
+local BOSS_GROUPS = {
+    { "Boss_Muzan", "Muzan" },
+    { "Boss_BloodThunder", "Blood Thunder God" },
+    { "Boss_BloodIce", "Blood ice God" },
+    { "Boss_BloodMoon", "Blood Moon God" },
+    { "Boss_DemonMuzan", "Demon Muzan", "Muzan Demon" }
+}
+
+-- 第 2、3、4 隻 Boss 混合池（哪隻活著就打哪隻，打死一隻立刻換下一隻）
+local TRIO_BOSS_NAMES = {
+    "Boss_BloodThunder", "Blood Thunder God", "Thunder",
+    "Boss_BloodIce", "Blood ice God", "Ice",
+    "Boss_BloodMoon", "Blood Moon God", "Moon"
+}
+
+-- 最後 Boss
+local FINAL_BOSS_NAMES = { "Boss_BabyMuzan", "Giant Baby" }
+
+local SUN_SLOT = 4
+local WOLF_SLOT = 5
+local FINAL_DISTANCE = 6 -- 站在 Giant Baby 正前方的距離
+
+local SLOT_KEYS = {
+    [1] = Enum.KeyCode.One,
+    [2] = Enum.KeyCode.Two,
+    [3] = Enum.KeyCode.Three,
+    [4] = Enum.KeyCode.Four,
+    [5] = Enum.KeyCode.Five,
+    [6] = Enum.KeyCode.Six
+}
+
+-- 精準對應第 4 格 Sun II 與第 5 格 Wolf
+local SLOT_HINTS = {
+    [4] = { "sun ii" },
+    [5] = { "wolf" }
+}
+
+local function getRoot()
+    local char = player.Character or player.CharacterAdded:Wait()
+    return char, char:WaitForChild("HumanoidRootPart"), char:WaitForChild("Humanoid")
+end
+
+-- 模擬點擊指定 GuiButton（同時用 firesignal 與座標點擊）
+local function clickGuiButton(btn)
+    if not btn then return false end
+    if firesignal then
+        pcall(function() firesignal(btn.MouseButton1Click) end)
+        pcall(function() firesignal(btn.Activated) end)
+    end
+    local absPos = btn.AbsolutePosition
+    local absSize = btn.AbsoluteSize
+    local cx = absPos.X + (absSize.X / 2)
+    local cy = absPos.Y + (absSize.Y / 2)
+    pcall(function()
+        VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+        task.wait(0.03)
+        VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+    end)
+    return true
+end
+
+-- 模擬點擊螢幕正中央（用來關閉完成後的談話視窗 & 普攻）
+local function clickScreenCenter()
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+    local viewport = camera.ViewportSize
+    local cx = viewport.X / 2
+    local cy = viewport.Y / 2
+    pcall(function()
+        VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+        task.wait(0.02)
+        VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+    end)
+end
+
+-- 背景自動偵測並點擊「Skip Cut Scenes」旁的「Click」按鈕
+local function startAutoSkipCutscene()
+    task.spawn(function()
+        local pg = player:WaitForChild("PlayerGui")
+        while isActive() do
+            if not isPaused() then
+                local foundSkip = false
+                for _, obj in ipairs(pg:GetDescendants()) do
+                    if obj:IsA("GuiObject") and obj.Visible then
+                        if obj:IsA("TextButton") and (obj.Text or ""):lower() == "click" then
+                            local parent = obj.Parent
+                            if parent then
+                                for _, sib in ipairs(parent:GetDescendants()) do
+                                    if (sib:IsA("TextLabel") or sib:IsA("TextButton")) and (sib.Text or ""):lower():find("skip cut scenes", 1, true) then
+                                        clickGuiButton(obj)
+                                        foundSkip = true
+                                        print("自動點擊 Skip Cut Scenes Click")
+                                        break
+                                    end
+                                end
+                            end
+                        elseif obj:IsA("TextLabel") and (obj.Text or ""):lower():find("skip cut scenes", 1, true) then
+                            local container = obj.Parent
+                            if container then
+                                for _, sub in ipairs(container:GetDescendants()) do
+                                    if sub:IsA("GuiButton") and sub.Visible then
+                                        clickGuiButton(sub)
+                                        foundSkip = true
+                                        print("自動點擊 Skip Cut Scenes 按鈕")
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                    end
+                    if foundSkip then break end
+                end
+            end
+            task.wait(0.25)
+        end
+    end)
+end
+
+-- 檢查手上是否已裝備目標欄位武器，或從背包找出目標武器
+local function getSlotTool(slot)
+    local char = player.Character
+    local backpack = player:FindFirstChildOfClass("Backpack")
+    if not char or not backpack then return nil, false end
+
+    local equipped = char:FindFirstChildOfClass("Tool")
+    local hints = SLOT_HINTS[slot]
+
+    if equipped and hints then
+        local ename = equipped.Name:lower()
+        for _, h in ipairs(hints) do
+            if ename:find(h, 1, true) then
+                return equipped, true
+            end
+        end
+    end
+
+    if hints then
+        for _, t in ipairs(backpack:GetChildren()) do
+            if t:IsA("Tool") then
+                local tname = t.Name:lower()
+                for _, h in ipairs(hints) do
+                    if tname:find(h, 1, true) then
+                        return t, false
+                    end
+                end
+            end
+        end
+    end
+
+    return equipped, equipped ~= nil
+end
+
+-- 防穿脫裝備函式：只有沒拿到對的武器才切換，並加短冷卻避免重複按鍵
+local lastEquipAttempt = 0
+local function ensureEquipped(slot)
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not char or not hum or hum.Health <= 0 then return nil end
+
+    local tool, alreadyEquipped = getSlotTool(slot)
+    if alreadyEquipped and tool then
+        return tool
+    end
+
+    if os.clock() - lastEquipAttempt < 0.6 then
+        return char:FindFirstChildOfClass("Tool")
+    end
+    lastEquipAttempt = os.clock()
+
+    if tool and tool.Parent ~= char then
+        pcall(function()
+            hum:EquipTool(tool)
+        end)
+        task.wait(0.08)
+        return char:FindFirstChildOfClass("Tool")
+    end
+
+    local keyCode = SLOT_KEYS[slot]
+    if keyCode then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+            task.wait(0.03)
+            VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+        end)
+        task.wait(0.08)
+    end
+
+    return char:FindFirstChildOfClass("Tool")
+end
+
+-- 觸發附近 ProximityPrompt
+local function triggerNearbyPrompt(maxDist)
+    local _, root = getRoot()
+    local closestPrompt = nil
+    local closestDist = maxDist or 25
+
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("ProximityPrompt") and obj.Enabled then
+            local parent = obj.Parent
+            local pos = nil
+            if parent and parent:IsA("BasePart") then
+                pos = parent.Position
+            elseif parent and parent:IsA("Model") then
+                local part = parent.PrimaryPart or parent:FindFirstChildWhichIsA("BasePart", true)
+                if part then pos = part.Position end
+            end
+            if pos then
+                local dist = (root.Position - pos).Magnitude
+                if dist < closestDist then
+                    closestDist = dist
+                    closestPrompt = obj
+                end
+            end
+        end
+    end
+
+    if closestPrompt then
+        if fireproximityprompt then
+            pcall(function() fireproximityprompt(closestPrompt) end)
+        else
+            closestPrompt:InputHoldBegin()
+            task.wait((closestPrompt.HoldDuration or 0) + 0.1)
+            closestPrompt:InputHoldEnd()
+        end
+        return true
+    end
+    return false
+end
+
+-- 點擊特定文字的按鈕
+local function clickButtonByText(targetText, timeout)
+    local start = os.clock()
+    local pg = player:WaitForChild("PlayerGui")
+    local lowerTarget = targetText:lower()
+
+    while isActive() and os.clock() - start < (timeout or 4) do
+        waitWhilePaused()
+        for _, obj in ipairs(pg:GetDescendants()) do
+            if obj:IsA("GuiObject") and obj.Visible then
+                local btn = nil
+                local textMatch = false
+
+                if obj:IsA("TextButton") and (obj.Text or ""):lower():find(lowerTarget, 1, true) then
+                    btn = obj
+                    textMatch = true
+                elseif obj:IsA("TextLabel") and (obj.Text or ""):lower():find(lowerTarget, 1, true) then
+                    local parent = obj.Parent
+                    while parent and parent ~= pg do
+                        if parent:IsA("GuiButton") and parent.Visible then
+                            btn = parent
+                            textMatch = true
+                            break
+                        end
+                        parent = parent.Parent
+                    end
+                end
+
+                if textMatch and btn then
+                    clickGuiButton(btn)
+                    return true
+                end
+            end
+        end
+        task.wait(0.2)
+    end
+    return false
+end
+
+-- 依序傳送 4 個陷阱：互動 -> 點 Activated -> 點螢幕中間關閉視窗
+local function moveToTraps()
+    for i, pos in ipairs(TRAP_POSITIONS) do
+        if not isActive() then return end
+        waitWhilePaused()
+
+        local _, root = getRoot()
+        print("傳送至陷阱 #" .. i)
+        root.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
+        task.wait(1.0)
+        waitWhilePaused()
+
+        local prompted = triggerNearbyPrompt(25)
+        if prompted then
+            print("陷阱 #" .. i .. " 已觸發互動，等待 Activated...")
+            task.wait(0.6)
+            waitWhilePaused()
+
+            local clicked = clickButtonByText("Activated", 4)
+            print("陷阱 #" .. i .. (clicked and " 已點擊 Activated，準備關閉完成視窗" or " 未找到 Activated"))
+
+            task.wait(0.8)
+            waitWhilePaused()
+            clickScreenCenter()
+            task.wait(0.4)
+            clickScreenCenter()
+        else
+            print("陷阱 #" .. i .. " 附近未找到 ProximityPrompt")
+        end
+
+        task.wait(1.2)
+    end
+
+    print("4 個陷阱完成，自動等待過場跳過後開始尋找無慘...")
+    task.wait(2.0)
+end
+
+-- 檢查名稱是否符合
+local function matchesAnyName(text, nameList)
+    if not text or text == "" then return false end
+    local lowerText = text:lower()
+    for _, target in ipairs(nameList) do
+        local lt = target:lower()
+        if lowerText == lt or lowerText:find(lt, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+-- 搜尋 Boss 模型（優先挑距離最近且未標記退場的模型）
+local function findBossModel(nameList)
+    local myChar = player.Character
+    local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    local myPos = myRoot and myRoot.Position or nil
+
+    local bestModel, bestHum, bestHrp, bestPath = nil, nil, nil, nil
+    local bestDist = math.huge
+
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if obj:IsA("Model") and obj ~= myChar and not deadModels[obj] then
+            local hrp = obj:FindFirstChild("HumanoidRootPart") or obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+            if hrp then
+                local hum = obj:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health <= 1 then
+                    continue
+                end
+
+                local matched = matchesAnyName(obj.Name, nameList)
+                if not matched and hum then
+                    matched = matchesAnyName(hum.DisplayName, nameList)
+                end
+
+                if not matched then
+                    for _, child in ipairs(obj:GetDescendants()) do
+                        if child:IsA("TextLabel") and matchesAnyName(child.Text, nameList) then
+                            matched = true
+                            break
+                        end
+                    end
+                end
+
+                if matched then
+                    local dist = myPos and (hrp.Position - myPos).Magnitude or 0
+                    if dist < bestDist then
+                        bestDist = dist
+                        bestModel, bestHum, bestHrp, bestPath = obj, hum, hrp, obj:GetFullName()
+                    end
+                end
+            end
+        end
+    end
+    return bestModel, bestHum, bestHrp, bestPath
+end
+
+-- 高速螢幕正中央普攻
+local function fastBasicAttack(tool)
+    if tool and tool.Activate then
+        pcall(function() tool:Activate() end)
+    end
+    clickScreenCenter()
+end
+
+-- 單一 Boss 流程（inFront = true 站正前方；false 站背面）
+local function farmBossGroup(nameList, distance, slot, label, waitTimeout, inFront)
+    if not isActive() then return end
+    print("開始尋找 Boss:", label)
+    local startWait = os.clock()
+    local model, hum, targetRoot, fullPath
+    local lastLogAt = 0
+
+    while isActive() and os.clock() - startWait < (waitTimeout or 35) do
+        waitWhilePaused()
+        model, hum, targetRoot, fullPath = findBossModel(nameList)
+        if model then
+            print("成功鎖定 Boss:", fullPath)
+            break
+        end
+        if os.clock() - lastLogAt >= 2 then
+            lastLogAt = os.clock()
+            print("[KA][等待中] 尚未找到:", label)
+        end
+        task.wait(0.4)
+    end
+
+    if not model or not isActive() then
+        print("逾時未找到 Boss:", label)
+        return
+    end
+
+    ensureEquipped(slot)
+    task.wait(0.15)
+
+    while isActive() do
+        if isPaused() then
+            waitWhilePaused()
+            continue
+        end
+
+        local _, root = getRoot()
+        if not model or not model.Parent then
+            print("Boss 已從地圖消失:", label)
+            break
+        end
+        if hum and (hum.Health <= 1 or (hum.MaxHealth > 0 and (hum.Health / hum.MaxHealth) <= 0.001)) then
+            print("Boss 血量歸零/進入退場鎖血:", label)
+            deadModels[model] = true
+            break
+        end
+
+        targetRoot = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+        if not targetRoot then
+            deadModels[model] = true
+            break
+        end
+
+        local tool, alreadyEquipped = getSlotTool(slot)
+        if not tool or not alreadyEquipped then
+            tool = ensureEquipped(slot)
+        end
+
+        local dir = inFront and targetRoot.CFrame.LookVector or -targetRoot.CFrame.LookVector
+        local targetPos = targetRoot.Position + (dir * distance)
+        root.CFrame = CFrame.lookAt(targetPos + Vector3.new(0, 2, 0), targetRoot.Position)
+
+        fastBasicAttack(tool)
+        task.wait(0.05)
+    end
+end
+
+-- 三王池流程：哪隻活著就打哪隻，退場漩渦／停滯／短上限立刻切下一隻
+local function farmBossPool(nameList, distance, slot, label, maxTotalSeconds, maxPerBossSeconds)
+    if not isActive() then return end
+    print("[KA] 開始清理三王池:", label)
+    local poolStart = os.clock()
+    local emptyStreak = 0
+
+    while isActive() and (os.clock() - poolStart) < (maxTotalSeconds or 45) do
+        waitWhilePaused()
+        local model, hum, targetRoot, fullPath = findBossModel(nameList)
+        if not model then
+            emptyStreak += 1
+            if emptyStreak >= 8 then
+                print("[KA] 三王池已全部清空:", label)
+                break
+            end
+            task.wait(0.4)
+            continue
+        end
+
+        emptyStreak = 0
+        print("[KA] 三王池鎖定:", fullPath)
+        ensureEquipped(slot)
+        task.wait(0.1)
+
+        local fightStart = os.clock()
+        local lastHp = hum and hum.Health or nil
+        local lastHpChangeAt = os.clock()
+        local hpChanged = false
+        local lastPos = targetRoot and targetRoot.Position or nil
+
+        while isActive() do
+            if isPaused() then
+                waitWhilePaused()
+                continue
+            end
+
+            local _, root = getRoot()
+            if not model or not model.Parent then
+                print("[KA] 目標消失，換下一隻:", fullPath)
+                deadModels[model] = true
+                break
+            end
+            if hum and (hum.Health <= 1 or (hum.MaxHealth > 0 and (hum.Health / hum.MaxHealth) <= 0.001)) then
+                print("[KA] 目標血量歸零，換下一隻:", fullPath)
+                deadModels[model] = true
+                break
+            end
+            if (os.clock() - fightStart) >= (maxPerBossSeconds or FAST_SKIP_MAX_SECONDS) then
+                print(string.format("[KA] 目標達 %.0fs 上限，強制換下一隻: %s", maxPerBossSeconds or FAST_SKIP_MAX_SECONDS, fullPath))
+                deadModels[model] = true
+                break
+            end
+
+            targetRoot = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+            if not targetRoot then
+                deadModels[model] = true
+                break
+            end
+
+            if hpChanged and lastPos and (targetRoot.Position - lastPos).Magnitude >= EXIT_PULL_DISTANCE then
+                print("[KA] 偵測到退場漩渦位移，換下一隻:", fullPath)
+                deadModels[model] = true
+                break
+            end
+            lastPos = targetRoot.Position
+
+            if hum then
+                local hp = hum.Health
+                if lastHp == nil or math.abs(hp - lastHp) > 0.01 then
+                    if lastHp ~= nil and hp < lastHp then hpChanged = true end
+                    lastHp = hp
+                    lastHpChangeAt = os.clock()
+                elseif hpChanged and (os.clock() - lastHpChangeAt) >= STALE_DEAD_SECONDS then
+                    print("[KA] 血量停滯，換下一隻:", fullPath)
+                    deadModels[model] = true
+                    break
+                end
+            end
+
+            local tool, alreadyEquipped = getSlotTool(slot)
+            if not tool or not alreadyEquipped then
+                tool = ensureEquipped(slot)
+            end
+
+            local targetPos = targetRoot.Position + (-targetRoot.CFrame.LookVector * distance)
+            root.CFrame = CFrame.lookAt(targetPos + Vector3.new(0, 2, 0), targetRoot.Position)
+            fastBasicAttack(tool)
+            task.wait(0.05)
+        end
+
+        task.wait(0.2)
+    end
+end
+
+-- 啟動背景自動跳過過場動畫
+startAutoSkipCutscene()
+
+-- 主流程
+task.spawn(function()
+    getRoot()
+    waitWhilePaused()
+    if isActive() and getgenv().KA_J_PressedRunId ~= runId then
+        getgenv().KA_J_PressedRunId = runId
+        task.wait(0.5)
+        pressJ()
+    end
+
+    moveToTraps()
+
+    -- 1. 先打無慘
+    if isActive() then
+        farmBossGroup(BOSS_GROUPS[1], 8, SUN_SLOT, "Boss_Muzan", 35, false)
+    end
+
+    -- 2, 3, 4. 雷霆 / 冰 / 月亮 混合池（哪隻活著就打哪隻，打死一隻立刻換下一隻）
+    if isActive() then
+        farmBossPool(TRIO_BOSS_NAMES, 8, SUN_SLOT, "雷霆/冰/月亮 三王池", 45, FAST_SKIP_MAX_SECONDS)
+    end
+
+    -- 5. 打 Demon Muzan
+    if isActive() then
+        farmBossGroup(BOSS_GROUPS[5], 8, SUN_SLOT, "Boss_DemonMuzan", 35, false)
+    end
+
+    -- 6. 打最後 Giant Baby
+    if isActive() then
+        farmBossGroup(FINAL_BOSS_NAMES, FINAL_DISTANCE, WOLF_SLOT, "Giant Baby (Slot 5 正前方)", 35, true)
+    end
+
+    getgenv().KA_Running = false
+    print("KA 自動流程完成")
+end)
